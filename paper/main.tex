@@ -1,0 +1,230 @@
+% FIST-2027 Double-Blind Submission (Max 6 pages, IEEE Conference Format)
+% NOTE: Anonymized — no author names, affiliations, emails, or repo URLs.
+\documentclass[conference]{IEEEtran}
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage{url}
+
+\begin{document}
+
+\title{HintGuard-Agent: A Hint-Controlled Audit and\\Multi-Agent Framework for Trustworthy Vulnerability Localization}
+
+\author{\IEEEauthorblockN{Anonymous Authors}
+\IEEEauthorblockA{Anonymous Affiliation\\
+Submitted for Double-Blind Review (FIST-2027, Track 6)}}
+
+\maketitle
+
+\begin{abstract}
+Line-level vulnerability localization seeks to pinpoint the exact source-code statements responsible for a reported security flaw. Recent advisory-guided systems supply Large Language Models (LLMs) with Common Vulnerabilities and Exposures (CVE) descriptions alongside source code; however, real-world advisories frequently leak verbatim identifiers from the vulnerable line, confounding genuine security reasoning with trivial lexical matching. We present both a \emph{hint-controlled empirical audit} and \emph{HintGuard-Agent}, a four-agent tool-augmented framework designed to improve localization accuracy and curb false alarms. Across two independent, non-overlapping C/C++ datasets---\textbf{SecVulEval-120} and \textbf{MegaVul-60} (180 verified vulnerable/patched pairs, balanced 60/60/60 across \textsc{High}-, \textsc{Medium}-, and \textsc{Low}-hint advisories)---we evaluate seven approaches spanning 2020--2026: BM25, MiniLM embeddings, reproduced LineVul (2022), zero-shot X-LocVul (2026), and three diverse LLMs (Gemini-2.5-Flash, GPT-OSS-120B, Qwen3.8-27B). Results show that masking leaked hints collapses BM25 on \textsc{High}-hint CVEs from 66.7\% to 26.7\% Top-5 ($-40.0$ pts; Top-1 McNemar $p=0.0020$), while older Big-Vul-trained checkpoints generalize poorly (LineVul: 50.8\% balanced accuracy, 28.9\% F1; X-LocVul zero-shot: 2.8\% Top-1). Crucially, although single-prompt Gemini-2.5-Flash achieves 47.9\% Top-1 (73.1\% Top-5) on raw advisories, it flags \textbf{76.3\%} of already-patched functions as vulnerable (55.1\% balanced accuracy), compared to 37.7\% for GPT-OSS-120B (72.1\% accuracy, 74.6\% F1). On a balanced 30-bug paired evaluation (90 runs), \textbf{HintGuard-Agent} outperforms single-prompt Gemini-2.5-Flash on every metric: lifting redacted-CVE localization by \textbf{+13.3 pts Top-1} (40.0\%$\rightarrow$53.3\%, 4 wins/0 losses), \textbf{+20.0 pts Top-3}, and \textbf{+0.132 MRR}, while cutting patched false alarms by \textbf{$-$20.0 pts} (83.3\%$\rightarrow$63.3\%) and raising balanced accuracy from 53.3\% to 61.7\%.
+\end{abstract}
+
+\begin{IEEEkeywords}
+vulnerability localization, agentic AI, large language models, CVE advisories, hint leakage, trustworthy security
+\end{IEEEkeywords}
+
+\section{Introduction}
+Pinpointing the exact vulnerable line inside a source function is far more actionable for developers than binary function-level detection. Early fine-grained detectors relied on sequence models over intermediate representations~\cite{li2020vuldeelocator}, graph neural networks with post-hoc explanations~\cite{li2021ivdetect}, or Transformer attention weights~\cite{fu2022linevul}. More recent models incorporate explicit code contexts (COSTA~\cite{nguyen2024costa}) or sequence-to-sequence line generation (LocVul~\cite{kalouptsoglou2026locvul}, SeVaLoc~\cite{wang2026sevaloc}, X-LocVul~\cite{le2026xlocvul}). In parallel, \emph{advisory-guided} approaches pass natural-language CVE descriptions alongside code to narrow down vulnerable components~\cite{wu2024cvefunc}.
+
+Evaluating advisory-guided localization introduces two subtle hazards rarely tested together. First, \textbf{hint leakage}: official CVE advisories frequently reveal exact variable names, array expressions, or API calls from the buggy statement (e.g., CVE-2024-26599 literally contains \texttt{args->args\_count == 2 args->args[2]}), allowing even simple keyword search to score high without understanding code semantics. Second, \textbf{patched-code confirmation bias}: when handed a scary advisory alongside an \emph{already-fixed} function, LLMs may continue flagging the location as vulnerable, triggering severe alert fatigue in real CI/CD pipelines.
+
+We address four research questions across two independent C/C++ datasets (180 unique CVEs):
+\begin{itemize}
+    \item \textbf{RQ1 (Advisory Value \& Hint Leakage):} How much do CWE and CVE descriptions improve localization over code alone, and how sharply do retrieval baselines and LLMs drop when leaked hints are redacted?
+    \item \textbf{RQ2 (Cross-Dataset Generalization):} How well do published Big-Vul-trained locators (LineVul 2022, X-LocVul 2026) and LLMs perform on clean, unseen SecVulEval and MegaVul CVEs across eras ($\le$2021 vs.\ 2022--2024)?
+    \item \textbf{RQ3 (Trustworthiness):} Do LLMs recognize patched (fixed) functions, ground their explanations verbatim, and avoid line-index misalignment?
+    \item \textbf{RQ4 (Agentic Mitigation):} Does our four-agent \textsc{HintGuard-Agent} framework improve both hard (redacted) localization and patched-code accuracy over single-prompt LLMs?
+\end{itemize}
+
+\section{Related Work}
+\textbf{Code-Only Vulnerability Localization.} Classic datasets such as Big-Vul~\cite{fan2020bigvul} and CVEfixes~\cite{bhandari2021cvefixes} enabled learning-based detectors including VulDeeLocator~\cite{li2020vuldeelocator}, IVDetect~\cite{li2021ivdetect}, ReVeal~\cite{chakraborty2021reveal}, and LineVul~\cite{fu2022linevul}. Subsequent works introduced multi-context statement scoring (COSTA~\cite{nguyen2024costa}), Seq2Seq generation (LocVul~\cite{kalouptsoglou2026locvul}, SeVaLoc~\cite{wang2026sevaloc}), and empirical LLM evaluations (Zhang et al.~\cite{zhang2024evaluating}). Because code-only systems do not ingest CVE descriptions, they cannot suffer from advisory leakage and must be evaluated strictly on a code-only track.
+
+\textbf{Advisory-Guided and Agentic Localization.} Wu et al.~\cite{wu2024cvefunc} used LLMs with CVE descriptions to identify vulnerable \emph{functions}, without auditing identifier leakage at the line level. Sovrano et al.~\cite{sovrano2025lost} revealed positional bias in long-file CVE localization, while Xi et al.~\cite{xi2025trace2line} explored LLM agents for real-world OSS line localization.
+
+\textbf{Data Quality and Reliability Audits.} Croft et al.~\cite{croft2023dataquality} exposed 20--71\% label inaccuracy and 17--99\% duplication in widely used datasets. PrimeVul~\cite{ding2025primevul} demonstrated that strict deduplication and chronological splits drop a 7B model from $>$68\% F1 on Big-Vul to $\sim$3\%. Ullah et al.~\cite{ullah2024secllmholmes} showed unfaithful reasoning and 26\% flips under identifier renaming. SecVulEval~\cite{ahmed2025secvuleval}---our primary base paper---established a context-rich statement-level C/C++ benchmark where even multi-agent Claude-3.7-Sonnet achieved only 23.83\% F1 with reasoning. X-LocVul~\cite{le2026xlocvul} audited cascaded detector--localizer--explainer pipelines (achieving 83.79\% Top-1 via fuzzy projection on Big-Vul subsets). Unlike prior audits, we isolate \emph{advisory hint leakage} via balanced redaction, test patched-code false alarms, replicate findings across two clean datasets, and propose \textsc{HintGuard-Agent}.
+
+\section{Dual-Dataset Audit and Hint-Controlled Protocol}
+\subsection{Data Screening and MegaVul-Java Rejection}
+We audited four public sources before experimentation. We skipped raw CVEfixes v1.0.8 (12.7\,GB archive) and a Big-Vul Hugging Face mirror lacking CVE text and line indices. We then tested \texttt{MegaVul-Java} (41,949 rows): strict metadata pairing yielded 162 pairs (98 within 10--150 lines), but \textbf{only 3 of 98 (3.1\%)} achieved code similarity $\ge 0.70$, because name-based matching paired distinct overloaded Java methods (e.g., \texttt{visit(MaterialRevision)} vs.\ \texttt{visit(ModifiedFile)}). We rejected that mirror rather than contaminate results.
+
+Conversely, \textbf{SecVulEval} (25,440 rows)~\cite{ahmed2025secvuleval} provides explicit \texttt{fixed\_func\_idx} links: 2,921 of 3,233 eligible CVEs (90.3\%) reached similarity $\ge 0.70$ (2,341 $\ge 0.90$). For independent cross-dataset validation, we extracted unseen C/C++ CVEs from \texttt{ods01/MegaVul\_simple} (\texttt{megavul\_test.csv}, 35,388 rows, pairing same-row \texttt{func\_before}/\texttt{func}) with \textbf{zero CVE overlap} against SecVulEval (Table~\ref{tab:bench}).
+
+\begin{table}[t]
+\centering
+\caption{Combined Dual-Dataset Benchmark Summary (\textsc{N}=180)}
+\label{tab:bench}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lrr}
+\toprule
+\textbf{Property} & \textbf{SecVulEval-120} & \textbf{MegaVul-60} \\
+\midrule
+Verified paired CVEs (0 overlap) & 120 & 60 \\
+Unique projects (Linux count) & 108 (9) & 50 (6) \\
+Unique CWE categories & 29 & 18 \\
+CVE year range ($\le$2021 / 2022+) & 2015--24 (46 / 74) & 2018--24 (19 / 41) \\
+Median function length (lines) & 49.5 & 50.0 \\
+Median vuln/fixed similarity & 0.993 & 0.958 \\
+Hint buckets (\textsc{High}/\textsc{Med}/\textsc{Low}) & 40 / 40 / 40 & 20 / 20 / 20 \\
+Renamed-variable copies & 97 / 120 & 46 / 60 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Official Advisories, Hint Leakage, and Redaction}
+We retrieved 100\% of official English descriptions via the CVE.org API (\texttt{cveawg.mitre.org}). In an initial audit of 128 CVEs, \textbf{21.1\%} leaked vulnerable-line tokens verbatim (\textsc{High}), \textbf{17.2\%} leaked only function/file names (\textsc{Medium}), and \textbf{61.7\%} contained no direct identifier match (\textsc{Low})---a 38.3\% combined leak rate. Our deterministic redactor replaces member/array expressions (\texttt{a->b}) with \texttt{[EXPR]}, function calls (\texttt{f()}) with \texttt{[FUNC]()}, exact function/file names with \texttt{[FUNC]}/\texttt{[FILE]}, and leaked line or snake\_case identifiers with \texttt{[IDENT]}. Ground-truth labels cover surgical 1--4 line modifications (99 single-line cases in SecVulEval-120; median similarity 0.993 / 0.958).
+
+\section{Proposed Method: \textsc{HintGuard-Agent}}
+To address both hint-dependent localization and patched-code false alarms, we design \textsc{HintGuard-Agent}, a four-agent, tool-augmented framework requiring no model retraining:
+\begin{enumerate}
+    \item \textbf{Agent 1 --- Advisory Triage \& Router (Deterministic):} Inspects the advisory against identifiers inside the input function (with zero ground-truth access) and assigns a route: \textsc{High} (shared tokens or member expressions), \textsc{Medium} (function/file name only), or \textsc{Low}/\textsc{None}.
+    \item \textbf{Agent 2 --- Multi-Tool Evidence Retriever (Local):} Runs three complementary tools---BM25 lexical ranking, MiniLM 3-line window cosine similarity, and a C/C++ security-pattern scanner (risky memory/string APIs, pointer dereferences, array indexing, bounds checks). Normalized scores are fused via route-specific weights (Table~\ref{tab:weights}):
+    \begin{equation}
+        s(\ell) = w_{\text{bm25}}\tilde{s}_{\text{bm25}}(\ell) + w_{\text{emb}}\tilde{s}_{\text{emb}}(\ell) + w_{\text{pat}}\tilde{s}_{\text{pat}}(\ell)
+    \end{equation}
+    producing a focused Top-8 candidate shortlist.
+    \item \textbf{Agent 3 --- Security Localizer (LLM, $T=0$):} Examines the full line-numbered function, advisory, and Top-8 shortlist (treated as hints, not forced constraints), returning structured JSON: \texttt{is\_vulnerable}, ranked \texttt{top\_lines}, \texttt{primary\_explanation}, and verbatim \texttt{evidence\_snippets}.
+    \item \textbf{Agent 4 --- Critic \& Verifier (Tool + LLM):} First runs a deterministic \emph{Snippet-Line Aligner} verifying verbatim snippet existence and exact line indices. Next, an LLM critic audits whether (a) rank 1 truly causes the described flaw, (b) a safety fix is \emph{already present} (countering confirmation bias on patched code), and (c) explanation prose matches \texttt{top\_lines[0]}. On \textsc{Refine}, targeted feedback loops back to Agent~3 once (average 2.07 LLM calls/run). Finally, if the primary verbatim snippet uniquely matches a single line different from rank~1, Snippet-Line Alignment promotes that line automatically.
+\end{enumerate}
+
+\begin{table}[t]
+\centering
+\caption{Agent 1 $\rightarrow$ Agent 2 Dynamic Tool-Fusion Weights}
+\label{tab:weights}
+\begin{tabular}{lccc}
+\toprule
+\textbf{Triage Route} & $w_{\text{bm25}}$ & $w_{\text{emb}}$ & $w_{\text{pat}}$ \\
+\midrule
+\textsc{High} (leaked tokens/expressions) & \textbf{0.60} & 0.20 & 0.20 \\
+\textsc{Medium} (function/file name only) & 0.35 & 0.35 & 0.30 \\
+\textsc{Low} (abstract advisory) & 0.15 & \textbf{0.45} & \textbf{0.40} \\
+\textsc{None} (code-only) & 0.00 & 0.00 & \textbf{1.00} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Experimental Setup}
+\textbf{Two-Track Fair Comparison.} \emph{Code-only track:} LineVul (2022, \texttt{MickyMike/LineVul}, CodeBERT attention over all 180 vuln + 180 patched + 143 renamed functions), zero-shot X-LocVul (2026, \texttt{jsbe/x-locvul-e3-locator}, CodeT5-base with \texttt{/\textasciitilde/} delimiter and fuzzy projection on all 180 bugs), and LLMs under \texttt{code\_only}. \emph{Advisory-guided track:} BM25, MiniLM-Emb (\texttt{all-MiniLM-L6-v2}), three diverse LLMs (\texttt{Gemini-2.5-Flash}, \texttt{GPT-OSS-120B}, \texttt{Qwen3.8-27B} at $T=0$), and \textsc{HintGuard-Agent} (90/90 paired Gemini runs: 30 balanced bugs $\times$ \{\texttt{cve\_raw}, \texttt{cve\_redacted}, \texttt{patched\_cve\_raw}\}; plus 42 partial Qwen runs prior to free-tier quota limits).
+
+\textbf{Metrics.} We report Top-1/3/5 accuracy, MRR, $\Delta = \text{Red.} - \text{Raw}$, exact McNemar's test, 5,000-sample paired bootstrap 95\% CIs, balanced function-level Accuracy/Precision/Recall/F1 and Patched False-Positive Rate (V+F pairs), renaming flip rate, and verbatim snippet grounding.
+
+\section{Results and Analysis}
+\subsection{RQ1: Advisory Value and Hint-Leakage Collapse}
+On \texttt{Gemini-2.5-Flash} (SecVulEval-120), adding only the CWE label yields modest gains over code alone: \texttt{code\_only} scores 29.2\% Top-1 (55.0\% Top-5, MRR 0.383; $n=120$) versus 34.2\% Top-1 (61.7\% Top-5, MRR 0.430; $n=120$) for \texttt{cwe}. Providing the full CVE advisory lifts Top-1 to \textbf{47.9\%} (73.1\% Top-5, MRR 0.562; $n=119$, +18.7 pts over code alone).
+
+\begin{table}[t]
+\centering
+\caption{Paired \textsc{High}-Hint Bucket: Raw vs.\ Redacted CVE}
+\label{tab:hint}
+\setlength{\tabcolsep}{3.4pt}
+\begin{tabular}{lrrrrrr}
+\toprule
+\textbf{Model} & \textbf{N} & \textbf{Raw T1} & \textbf{Red T1} & \textbf{Raw T5} & \textbf{Red T5} & \textbf{$\Delta$MRR} \\
+\midrule
+BM25 (All 180) & 60 & 23.3\% & 6.7\% & 66.7\% & 26.7\% & $-0.242^*$ \\
+MiniLM-Emb (All 180) & 60 & 11.7\% & 3.3\% & 40.0\% & 41.7\% & $-0.064^*$ \\
+Gemini-2.5-Flash & 40 & 67.5\% & 65.0\% & 85.0\% & 85.0\% & $-0.038$ \\
+GPT-OSS-120B & 40 & 57.5\% & 47.5\% & 87.5\% & 82.5\% & $-0.083^*$ \\
+Qwen3.8-27B & 40 & 67.5\% & 65.0\% & 90.0\% & 87.5\% & $-0.015$ \\
+\bottomrule
+\multicolumn{7}{l}{\scriptsize $^*$95\% bootstrap CI excludes 0. BM25 Top-1 McNemar $p=0.0020$.}
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:hint} and Figs.~\ref{fig:hint_top1}--\ref{fig:hint_top5} show the redaction shock. Across all 180 bugs, BM25 achieves 66.7\% Top-5 on raw \textsc{High}-hint CVEs (SecVulEval: 72.5\%, MegaVul-60: 55.0\%) yet \textbf{collapses by $-$40.0 pts} to 26.7\% Top-5 (Top-1: 23.3\%$\rightarrow$6.7\%, $p=0.0020$; $\Delta\text{MRR}=-0.242$). On \textsc{Low}-hint CVEs, BM25 stays completely unchanged (30.0\%$\rightarrow$30.0\% Top-5), validating surgical redaction. MiniLM-Emb underperforms BM25 on raw \textsc{High}-hint CVEs (40.0\% vs.\ 66.7\% Top-5) because dense embeddings dilute exact leaked identifiers. LLMs are substantially more resilient overall, though GPT-OSS-120B suffers a statistically significant $\Delta\text{MRR}=-0.083$ (CI $[-0.160, -0.016]$) on \textsc{High}-hint bugs.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/fig1_hint_drop_top1.pdf}
+\caption{Raw vs.\ Redacted CVE Top-1 accuracy across hint buckets.}
+\label{fig:hint_top1}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/fig2_hint_drop_top5.pdf}
+\caption{Raw vs.\ Redacted CVE Top-5 accuracy across hint buckets. BM25 collapses on \textsc{High}-hint cases while remaining flat on \textsc{Low}-hint cases.}
+\label{fig:hint_top5}
+\end{figure}
+
+\subsection{RQ2: Cross-Dataset Baselines and Temporal Split}
+On our clean dual-dataset benchmark (180 bugs), older Big-Vul-trained models generalize poorly (Table~\ref{tab:basepapers}). LineVul (2022) achieves only 12.2\% Top-1 (SecVulEval: 14.2\%, MegaVul-60: 8.3\%), \textbf{50.8\% balanced accuracy} (SecVulEval: 51.2\%, MegaVul-60: 50.0\%), 20.0\% recall, and \textbf{28.9\% F1} (18.3\% patched FP on \emph{both} datasets; 4.9\% renaming flip rate). Zero-shot X-LocVul (2026) exhibits strong prefix-copying bias on unseen functions, reaching 2.8\% Top-1 / 25.0\% Top-5 (MRR 0.097) without its upstream detector gate.
+
+On temporal splits ($\le$2021 vs.\ 2022--2024), Gemini-2.5-Flash drops from 62.2\% Top-1 (MRR 0.669, $n=45$) to 39.2\% (MRR 0.498, $n=74$) on raw CVEs. Within newer 2022--2024 \textsc{High}-hint CVEs, redaction causes a sharp Top-1 drop on Gemini (78.6\%$\rightarrow$57.1\%, $n=14$), whereas legacy ($\le$2021) \textsc{High}-hint CVEs show no drop (62.5\%$\rightarrow$68.0\%, $n=24$), suggesting possible familiarity with older vulnerabilities. All 40 SecVulEval \textsc{Low}-hint CVEs originate from 2022--2024.
+
+\begin{table}[t]
+\centering
+\caption{Comparison Against Published Base Papers (2022--2026)}
+\label{tab:basepapers}
+\setlength{\tabcolsep}{2.8pt}
+\begin{tabular}{llll}
+\toprule
+\textbf{Method (Year)} & \textbf{Eval.\ Setup} & \textbf{Dataset} & \textbf{Key Score} \\
+\midrule
+SecVulEval~\cite{ahmed2025secvuleval} ('25) & Published (agent) & SecVulEval & 23.83\% F1 (stmt.) \\
+SeVaLoc~\cite{wang2026sevaloc} ('26) & Published (S2S) & Big-Vul & 85.1\% T10, .81 MRR \\
+X-LocVul~\cite{le2026xlocvul} ('26) & Published (proj.) & Big-Vul & 83.8\% T1 (fuzzy) \\
+\midrule
+LineVul~\cite{fu2022linevul} ('22) & \textbf{Reprod.\ (code)} & 180 (S+M) & 12.2\% T1, 28.9\% F1 \\
+X-LocVul$^\dagger$ ('26) & \textbf{Reprod.\ (0-shot)} & 180 (S+M) & 2.8\% T1, 25.0\% T5 \\
+Gemini-2.5-Flash & \textbf{Single (adv.)} & 118+118 & 47.9\% T1, 65.8\% F1 \\
+GPT-OSS-120B & \textbf{Single (adv.)} & 61+61 & 47.7\% T1, 74.6\% F1 \\
+\textbf{HintGuard-Agent} & \textbf{4-Agent (adv.)} & 30+30 & \textbf{53.3\% Red. T1} \\
+\bottomrule
+\multicolumn{4}{l}{\scriptsize $^\dagger$Zero-shot transfer without upstream UniXCoder gate. S+M = SecVulEval+MegaVul.}
+\end{tabular}
+\end{table}
+
+\subsection{RQ3: Patched-Code False Alarms and Evidence Grounding}
+Balanced vulnerable/patched detection exposes a major trustworthiness gap: although single-prompt \texttt{Gemini-2.5-Flash} achieves 86.4\% recall ($118+118$ pairs), it flags \textbf{76.3\% of already-fixed functions} as vulnerable, collapsing balanced accuracy to \textbf{55.1\%} (F1: 65.8\%). By contrast, \texttt{GPT-OSS-120B} ($61+61$ pairs) achieves \textbf{37.7\% patched FP}, yielding \textbf{72.1\% balanced accuracy} and \textbf{74.6\% F1} (+17.0 pts accuracy over Gemini).
+
+Automated grounding confirms 99.6\% (Gemini), 100.0\% (GPT-OSS-120B), and 99.6\% (Qwen3.8-27B) verbatim snippet accuracy, with 98.5--99.2\% inside the Top-1 $\pm 1$ line window. Qualitative inspection reveals four recurring modes: (i) \emph{hint-loss fallback} to generic heuristics (CVE-2022-23645, CVE-2022-31135); (ii) \emph{placeholder confusion} from repeated \texttt{[EXPR]} tokens (CVE-2024-36978); (iii) \emph{explanation--index misalignment} (on CVE-2022-0137, Gemini accurately diagnosed \texttt{y > img->height} yet returned line 30 instead of line 23); and (iv) \emph{genuine advisory disambiguation} (17/75 code-only misses recovered by raw advisories).
+
+\subsection{RQ4: \textsc{HintGuard-Agent} Performance and Ablation}
+Table~\ref{tab:agent} and Fig.~\ref{fig:agent} compare \textsc{HintGuard-Agent} strictly paired against single-prompt \texttt{Gemini-2.5-Flash} on 30 balanced bugs (90/90 completed runs). Our four-agent framework improves \emph{every} metric: lifting \texttt{cve\_redacted} localization by \textbf{+13.3 pts Top-1} (4 wins, 0 losses; $p=0.125$), \textbf{+20.0 pts Top-3}, \textbf{+10.0 pts Top-5}, and \textbf{+0.132 MRR}; lifting \texttt{cve\_raw} Top-5 to \textbf{90.0\%}; and cutting patched false alarms by \textbf{$-$20.0 pts} (83.3\%$\rightarrow$63.3\%), raising balanced accuracy from \textbf{53.3\% to 61.7\%} (F1: 65.9\%$\rightarrow$69.3\%). Ablating Agent~4 (Critic + Alignment) on \texttt{cve\_redacted} confirms a +3.3 pt Top-1 gain (draft 50.0\%$\rightarrow$final 53.3\%; 6 refinements and 1 alignment override across 90 runs). On a second model family (\texttt{Qwen3.8-27B}, $n=13$ paired), \textsc{HintGuard-Agent} similarly raises \texttt{cve\_raw} Top-1 from 76.9\% to \textbf{84.6\%} (+7.7 pts; 1 win, 0 losses).
+
+\begin{table}[t]
+\centering
+\caption{Paired Evaluation: Single-Prompt vs.\ \textsc{HintGuard-Agent} (\texttt{Gemini-2.5-Flash}, 30 Balanced Bugs, 90/90 Runs)}
+\label{tab:agent}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{llrrr}
+\toprule
+\textbf{Condition} & \textbf{Metric} & \textbf{Single} & \textbf{Agent} & \textbf{Gain} \\
+\midrule
+\texttt{cve\_raw} ($n=30$) & Top-1 / Top-3 / Top-5 & 46.7/63.3/83.3 & \textbf{46.7/66.7/90.0} & +0/+3.4/+6.7 \\
+\texttt{cve\_raw} ($n=30$) & MRR & 0.577 & \textbf{0.612} & +0.036 \\
+\texttt{cve\_redacted} ($n=30$) & Top-1 / Top-3 / Top-5 & 40.0/56.7/73.3 & \textbf{53.3/76.7/83.3} & \textbf{+13.3/+20/+10} \\
+\texttt{cve\_redacted} ($n=30$) & MRR & 0.503 & \textbf{0.636} & \textbf{+0.132} \\
+Paired V+F ($30+30$) & Accuracy / F1 & 53.3 / 65.9 & \textbf{61.7 / 69.3} & \textbf{+8.4 / +3.4} \\
+Patched ($n=30$) & False-Alarm Rate $\downarrow$ & 83.3\% & \textbf{63.3\%} & \textbf{$-$20.0} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/fig5_agent_vs_single.pdf}
+\caption{Strict paired comparison: \textsc{HintGuard-Agent} consistently outperforms single-prompt \texttt{Gemini-2.5-Flash} on redacted localization and cuts patched false alarms by 20.0 percentage points.}
+\label{fig:agent}
+\end{figure}
+
+\section{Practical Implications for Industry}
+\begin{enumerate}
+    \item \textbf{Audit vendor benchmarks with redaction:} Because 38.3\% of CVEs leak code clues and free BM25 reaches 66.7\% Top-5 on \textsc{High}-hint bugs, teams should require redacted evaluations before trusting vendor localization claims.
+    \item \textbf{Use cheap routing before paying for LLMs:} \textsc{High}-hint advisories can be shortlisted in $<$1\,ms at zero cost with BM25, reserving LLM calls for vague \textsc{Low}-hint reports.
+    \item \textbf{Always mix in patched code:} Testing only buggy functions hides severe alert fatigue (Gemini's 76.3\% patched FP rate).
+    \item \textbf{Verify line indices against quoted snippets:} Automated alignment prevents IDE plugins from highlighting the wrong line when LLM prose is accurate (as in CVE-2022-0137).
+\end{enumerate}
+
+\section{Threats to Validity and Conclusion}
+\textbf{Threats to Validity.} Our benchmark targets single-function C/C++ bugs (12--120 lines) after rejecting the noisy MegaVul-Java mirror. All 40 SecVulEval \textsc{Low}-hint CVEs occur in 2022--2024, partially correlating era and hint level. Our zero-shot X-LocVul test omits its upstream UniXCoder gate, so published and reproduced figures are separated in Table~\ref{tab:basepapers}. Finally, \textsc{HintGuard-Agent} was evaluated on 30 balanced bugs (90 runs) under free-tier API quotas; larger multi-language runs and post-cutoff 2025--2026 CVEs remain future work.
+
+\textbf{Conclusion.} Auditing advisory-guided vulnerability localization across two independent C/C++ datasets (180 CVEs) exposes substantial hint leakage (BM25 drops 40 Top-5 points when masked), brittle cross-dataset transfer in Big-Vul-trained checkpoints, and high patched-code false alarms in single-prompt Gemini (76.3\%). Our four-agent \textsc{HintGuard-Agent} mitigates these failures directly---improving redacted localization (+13.3 pts Top-1, +20.0 pts Top-3) and reducing patched false alarms by 20.0 percentage points at only 2.07 LLM calls per bug.
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}

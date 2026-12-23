@@ -1,0 +1,21 @@
+# Core data & Hugging Face access
+datasets
+huggingface_hub
+pandas
+pyarrow
+numpy
+requests
+
+# Baselines & evaluation
+rank-bm25
+scipy
+matplotlib
+
+# Optional semantic baseline (install when running Day 6)
+# sentence-transformers
+
+# LLM API helpers (we can use requests directly or SDKs)
+python-dotenv
+jsonschema
+tenacity
+tabulate
